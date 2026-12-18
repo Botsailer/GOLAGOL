@@ -113,8 +113,13 @@ internal fun calculateHeadPan(
     )
 }
 
-/** Pan in normalized texture space. A viewport with half-span s can move by at most 1-s. */
-internal fun readingTravel(inverseZoom: Float): Float = (1f - inverseZoom).coerceIn(0f, 1f)
+/** Allow a margin beyond the desktop so its corners reach the clearer part of the lens. */
+internal fun readingTravel(inverseZoom: Float): Float {
+    val fitTravel = (1f - inverseZoom).coerceAtLeast(0f)
+    // Fade the margin in as zoom increases so 1x still shows a stationary desktop.
+    val lensMargin = minOf(inverseZoom * 0.4f, fitTravel * 3f)
+    return fitTravel + lensMargin
+}
 
 /** Equal-sized views must fit around both calibrated optical centers. */
 internal fun stereoWidth(width: Float, left: Float, right: Float): Float {

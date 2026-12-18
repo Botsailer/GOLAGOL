@@ -151,9 +151,13 @@ fn gyro_help(ui: &mut egui::Ui, c: &config::Config, size: Option<(u32, u32)>) {
     let x = 0.49_f32.to_degrees() / c.gyro_x;
     let y = 0.38_f32.to_degrees() / c.gyro_y;
     if c.reading_zoom > 1.0 {
-        ui.small(format!("Tilt from center to edge: X {x:.1} deg, Y {y:.1} deg"));
+        ui.small(format!("Tilt from center to full pan: X {x:.1} deg, Y {y:.1} deg"));
         if let Some((w, h)) = size {
-            let travel = (1.0 - c.reading_zoom.recip()) * 0.5;
+            // Match Android's readingTravel, including the margin for lens visibility.
+            let span = c.reading_zoom.recip();
+            let fit_travel = 1.0 - span;
+            let lens_margin = (0.4 * span).min(3.0 * fit_travel);
+            let travel = (fit_travel + lens_margin) * 0.5;
             ui.small(format!("Approx. stream pixels per degree: X {:.1}, Y {:.1}",
                 travel * w as f32 / x, travel * h as f32 / y));
         }

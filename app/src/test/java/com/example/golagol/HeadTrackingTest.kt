@@ -31,13 +31,17 @@ class HeadTrackingTest {
     }
 
     @Test
-    fun fullTiltCannotPanBeyondTheDesktop() {
-        for (zoom in listOf(1f, 1.35f, 1.5f, 2.05f, 2.5f)) {
+    fun fullTiltBringsDesktopEdgesInwardAtReadingZoom() {
+        assertEquals(0f, readingTravel(1f), 0f)
+        for (zoom in listOf(1.2f, 1.43f, 1.5f, 2.05f, 2.5f)) {
             val span = 1f / zoom
             val travel = readingTravel(span)
-            assertEquals(1f, span + travel, 0.00001f)
-            assertEquals(-1f, -span - travel, 0.00001f)
+            // The source edge is at +1. At full tilt it lands 60% of the
+            // distance from the optical center to the edge of the rendered view.
+            assertEquals(0.6f, (1f - travel) / span, 0.00001f)
+            assertEquals(-0.6f, (-1f + travel) / span, 0.00001f)
         }
+        assertEquals(0.04f, readingTravel(0.99f), 0.00001f)
     }
 
     @Test

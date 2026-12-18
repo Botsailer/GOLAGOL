@@ -62,13 +62,13 @@ The decoder needs both parts before displaying a split frame. A slow Wi-Fi conne
 
 While streaming, choose **Auto-calibrate text** in Picture. The desktop app uses the phone resolution, lens spacing, offsets and current video dimensions to calculate a reading zoom between 1x and 2.5x. It targets one display pixel per video pixel, resets image stretch and distortion, and keeps your FPS, bitrate and lens positions. Use **Undo calibration** during the same session to restore the previous picture. Recalibrate after changing resolution or lens spacing. The app cannot measure physical lens focus or eyesight.
 
-**Gyro sensitivity X** controls horizontal turns and **Gyro sensitivity Y** controls vertical tilt. At 1x sensitivity, about 28 degrees horizontally or 22 degrees vertically takes you from the center to an edge. At 2x, half that movement reaches the edge. The readout estimates video pixels per degree at the current reading zoom. At 1x reading zoom the whole desktop fits, so there is no pan travel.
+**Gyro sensitivity X** controls horizontal turns and **Gyro sensitivity Y** controls vertical tilt. At 1x sensitivity, about 28 degrees horizontally or 22 degrees vertically takes you from the center to the pan limit. At 2x, half that movement reaches the limit. The readout estimates video pixels per degree at the current reading zoom. At 1x reading zoom the whole desktop fits, so there is no pan travel.
 
 | Goal | What to change |
 | --- | --- |
 | See every corner at once | Choose **Show entire desktop**. At 1× the full image fits, so there is no extra area to pan across. |
 | Read small text | Choose **Reading preset**. For mirroring, it requests up to 1920 pixels wide, 60 fps and 45 Mbit/s. It enables native phone rendering, 1.5× reading zoom and light sharpening. |
-| Reach an edge | Enable **Two lenses** and **Head tracking**, then set **Reading zoom** above 1×. Turn left or right for X and tilt up or down for Y. Movement stops at the desktop edges. |
+| Reach an edge | Enable **Two lenses** and **Head tracking**, then set **Reading zoom** above 1×. Turn left or right for X and tilt up or down for Y. At full tilt, the view pans a little past the desktop so corner controls move inward from the rim of the lens. A black margin can appear on the outside. |
 | Fix a tilted or off-center starting position | Look straight ahead and recenter. Check the live **Head position** X/Y percentages while moving. |
 | Fix tall or narrow letters | Use either preset to restore equal horizontal and vertical scale. Both preserve lens spacing, convergence and offsets, and reset rotation, distortion and brightness. |
 
