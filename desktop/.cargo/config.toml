@@ -1,0 +1,7 @@
+# The Windows release uses the UCRT llvm-mingw toolchain with its bin directory on PATH.
+[build]
+target = "x86_64-pc-windows-gnullvm"
+
+[target.x86_64-pc-windows-gnullvm]
+linker = "x86_64-w64-mingw32-clang.exe"
+rustflags = ["-Cdlltool=llvm-dlltool.exe", "-Ctarget-feature=+crt-static"]

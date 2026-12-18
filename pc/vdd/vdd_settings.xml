@@ -1,0 +1,39 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- GOLAGOL configuration for the Virtual Display Driver (MttVDD 24.12.24, Windows 10 compatible). -->
+<vdd_settings>
+    <monitors>
+        <count>1</count>
+    </monitors>
+    <gpu>
+        <friendlyname>default</friendlyname>
+    </gpu>
+    <global>
+        <g_refresh_rate>60</g_refresh_rate>
+        <g_refresh_rate>72</g_refresh_rate>
+        <g_refresh_rate>90</g_refresh_rate>
+        <g_refresh_rate>100</g_refresh_rate>
+        <g_refresh_rate>120</g_refresh_rate>
+    </global>
+    <!-- 16:9 desktop sizes plus squarer sizes that fit one VR-box eye better. -->
+    <resolutions>
+        <resolution><width>1920</width><height>1080</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1280</width><height>720</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1600</width><height>900</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2560</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>3840</width><height>2160</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1920</width><height>1200</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1440</width><height>1080</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1200</width><height>1080</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1080</width><height>1080</height><refresh_rate>60</refresh_rate></resolution>
+    </resolutions>
+    <options>
+        <CustomEdid>false</CustomEdid>
+        <PreventSpoof>false</PreventSpoof>
+        <EdidCeaOverride>false</EdidCeaOverride>
+        <HardwareCursor>true</HardwareCursor>
+        <SDR10bit>false</SDR10bit>
+        <HDRPlus>false</HDRPlus>
+        <logging>false</logging>
+        <debuglogging>false</debuglogging>
+    </options>
+</vdd_settings>

@@ -1,0 +1,20 @@
+[package]
+name = "golagol"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["bundled-tools"]
+bundled-tools = []
+
+[dependencies]
+cpal = "0.18.2"
+# Only what a Windows settings window needs (no screen-reader bridge, system fonts or Linux bits).
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wgpu"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
