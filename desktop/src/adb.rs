@@ -1,5 +1,5 @@
 //! Phone over USB: watches for the device, keeps the `adb reverse` tunnel up, installs/updates the
-//! bundled app automatically (with all permissions) and opens it.
+//! bundled app automatically and opens it.
 
 use crate::config;
 use crate::core::{Core, NO_WINDOW, PORT};
@@ -59,15 +59,18 @@ impl Adb {
     }
 
     pub fn watch(self: Arc<Self>, core: Arc<Core>) {
+        let mut mapped = String::new();
         let mut last_usb = String::new();
         let mut handled_serial = String::new();
         loop {
             let out = self.run(&["devices"], "adb devices").unwrap_or_default();
-            let devs: Vec<(String, String)> = out.lines().skip(1)
+            let mut devs: Vec<(String, String)> = out.lines().skip(1)
                 .filter_map(|l| {
                     let mut it = l.split_whitespace();
                     Some((it.next()?.to_string(), it.next()?.to_string()))
                 }).collect();
+            let wireless = |s: &str| s.contains(':') || s.contains("._adb-tls-connect.");
+            devs.sort_by_key(|d| wireless(&d.0));
             let (usb, serial) = if let Some(d) = devs.iter().find(|d| d.1 == "device") {
                 ("ok", d.0.clone())
             } else if let Some(d) = devs.iter().find(|d| d.1 == "unauthorized") {
@@ -77,8 +80,41 @@ impl Adb {
             } else {
                 ("none", String::new())
             };
+            let wired = usb == "ok" && !wireless(&serial);
+            if wired && handled_serial != serial {
+                // If the phone was already connected over Wi-Fi, move the primary
+                // tunnel back to USB before attaching a secondary transport.
+                let routes = self.run(&["-s", &serial, "reverse", "--list"], "").unwrap_or_default();
+                if routes.lines().any(|l| l.contains("tcp:7777 tcp:7777") && !l.starts_with("UsbFfs")) {
+                    self.run(&["-s", &serial, "reverse", "--remove", "tcp:7777"], "");
+                    self.run(&["-s", &serial, "reverse", "tcp:7777", "tcp:7777"], "");
+                    core.reconnect();
+                }
+                self.run(&["-s", &serial, "reverse", "tcp:7779", "tcp:7777"], "");
+            }
+            if core.usb_ready.swap(wired, Ordering::SeqCst) != wired && !wired {
+                core.mic.store(false, Ordering::Relaxed);
+                core.push_settings();
+            }
+            let peer = devs.iter().find(|d| d.1 == "device" && d.0.contains("._adb-tls-connect.")
+                && d.0.starts_with(&format!("adb-{serial}-")));
+            if wired && core.cfg().bond && let Some((wifi, _)) = peer {
+                if mapped != *wifi {
+                    let id = self.run(&["-s", wifi, "shell", "getprop", "ro.serialno"], "").unwrap_or_default();
+                    if id.trim() == serial && self.run(&["-s", wifi, "reverse", "tcp:7778", "tcp:7777"], "")
+                        .is_some_and(|s| !s.contains("error")) {
+                        mapped = wifi.clone();
+                    }
+                }
+            } else {
+                mapped.clear();
+            }
+            if core.wifi_ready.swap(!mapped.is_empty(), Ordering::SeqCst) == mapped.is_empty() {
+                core.push_settings();
+            }
             if usb != last_usb {
                 core.log(match usb {
+                    "ok" if !wired => "Phone found over Wi-Fi".to_string(),
                     "ok" => "Phone found over USB".to_string(),
                     "unauthorized" => "Phone found: tap 'Allow' on the USB debugging prompt on the phone".to_string(),
                     "offline" => "Phone is offline - unplug and plug it back in".to_string(),
@@ -135,14 +171,14 @@ impl Adb {
         core.log(if present { "Updating the GOLAGOL app on the phone..." } else { "Installing the GOLAGOL app on the phone..." });
         self.set(|s| s.app = "installing".into());
         let apk = self.apk.to_string_lossy().to_string();
-        let out = self.run(&["-s", serial, "install", "-r", "-g", &apk], "adb install").unwrap_or_default();
+        let out = self.run(&["-s", serial, "install", "-r", &apk], "adb install").unwrap_or_default();
         if out.contains("Success") {
             let mut c = core.cfg.lock().unwrap();
             c.installed.insert(serial.to_string(), self.apk_hash.clone());
             config::save(&c);
             drop(c);
             self.set(|s| s.app = "installed".into());
-            core.log("App installed on the phone (all permissions granted)");
+            core.log("App installed on the phone");
         } else {
             self.set(|s| s.app = "failed".into());
             let reason = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("unknown error").trim().to_string();

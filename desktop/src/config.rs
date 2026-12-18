@@ -22,6 +22,9 @@ pub struct Config {
     pub volume: f32,
     pub stereo: bool,
     pub native_render: bool,
+    pub head_tracking: bool,
+    pub sharpness: f32,
+    pub reading_zoom: f32,
     pub flip_h: bool,
     pub flip_v: bool,
     /// 0 = whole picture, 1 = fill height, 2 = fill eye
@@ -35,6 +38,8 @@ pub struct Config {
     pub monitor: usize,
     pub auto: bool,
     pub audio: bool,
+    pub output: u8,
+    pub bond: bool,
     // screen
     pub display_mode: String,
     pub virtual_res: String,
@@ -49,8 +54,9 @@ impl Default for Config {
             lens_mm: 63.0, ppi: 0.0, ipd_trim: 0.0, scale: 1.0, zoom_x: 1.0, zoom_y: 1.0, rot: 0.0,
             h_off: 0.0, v_off: 0.0, converge: 0.0, k1: 0.0, k2: 0.0, brightness: 1.0, volume: 1.0,
             stereo: true, native_render: true, flip_h: false, flip_v: false, fit: 0,
+            sharpness: 0.45, head_tracking: true, reading_zoom: 1.6,
             fps: 60, bitrate_mbps: 25.0, stream_width: 1920, encoder: "auto".into(), backend: "auto".into(),
-            monitor: 0, auto: true, audio: true,
+            monitor: 0, auto: true, audio: true, output: 0, bond: false,
             display_mode: "mirror".into(), virtual_res: "auto".into(), virtual_hz: 0,
             installed: HashMap::new(),
         }
@@ -62,7 +68,7 @@ impl Config {
     pub fn live_key(&self) -> String {
         format!("{:?}{:?}",
                 (self.lens_mm, self.ppi, self.ipd_trim, self.scale, self.zoom_x, self.zoom_y, self.rot, self.h_off, self.v_off),
-                (self.converge, self.k1, self.k2, self.brightness, self.volume, self.stereo, self.flip_h, self.flip_v, self.fit, self.native_render))
+                (self.converge, self.k1, self.k2, self.brightness, self.volume, self.stereo, self.flip_h, self.flip_v, self.fit, self.native_render, self.head_tracking, (self.reading_zoom, self.sharpness, self.output, self.bond)))
     }
 }
 

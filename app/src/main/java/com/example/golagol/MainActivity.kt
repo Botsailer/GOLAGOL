@@ -2,10 +2,13 @@ package com.example.golagol
 
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.hardware.SensorManager
 import android.opengl.EGL14
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -29,6 +32,58 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
     private lateinit var glView: GLSurfaceView
     private lateinit var status: TextView
     private lateinit var renderer: StereoRenderer
+    private lateinit var headTracking: HeadTracking
+    private lateinit var gestures: GestureDetector
+    @Volatile private var session = ""
+    @Volatile private var mic: PhoneMic? = null
+    private var requestedSession: String? = null
+    private var approved = false
+    private var askingPermission = false
+    private var denied = false
+    private var prompt: android.app.AlertDialog? = null
+    private val micPermission = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        askingPermission = false
+        denied = !granted
+        approved = granted
+        if (granted) requestedSession?.let { updateMic(true, it) }
+        else if (!shouldShowRequestPermissionRationale(android.Manifest.permission.RECORD_AUDIO)) {
+            android.app.AlertDialog.Builder(this).setMessage(R.string.mic_settings)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.settings) { _, _ ->
+                    startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:$packageName")))
+                }.show()
+        }
+    }
+
+    private fun updateMic(enabled: Boolean, id: String) {
+        if (!enabled) denied = false
+        if (!enabled || requestedSession != id) {
+            mic?.stop()
+            mic = null
+            prompt?.dismiss()
+            prompt = null
+            requestedSession = null
+        }
+        if (askingPermission || denied || !enabled || id != session || client == null || mic != null) return
+        if (approved && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestedSession = id
+            mic = PhoneMic(getSystemService(android.media.AudioManager::class.java), id).also { it.start() }
+        } else if (requestedSession == null) {
+            requestedSession = id
+            prompt = android.app.AlertDialog.Builder(this).setMessage(R.string.mic_reason)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    askingPermission = true
+                    micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                }.show()
+        }
+    }
+
+    private var headCenterRequest = 0L
     private var client: StreamClient? = null
     @Volatile private var nativeRender = true
 
@@ -65,10 +120,33 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
                 super.onSizeChanged(w, h, oldw, oldh)
                 updateRenderSize(w, h)
             }
+
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                return if (renderer.headTracking) gestures.onTouchEvent(event) else super.onTouchEvent(event)
+            }
+
+            override fun performClick(): Boolean {
+                super.performClick()
+                if (!renderer.headTracking) return false
+                headTracking.recenter()
+                return true
+            }
         }
         glView.setEGLContextClientVersion(2)
         glView.setEGLConfigChooser(::chooseViewerConfig)
         renderer = StereoRenderer(::onSurfaceReady) { glView.requestRender() }
+        headTracking = HeadTracking(
+            checkNotNull(getSystemService(SensorManager::class.java)),
+            { glView.display?.rotation ?: Surface.ROTATION_0 },
+        ) { pan ->
+            renderer.headPan = pan
+            glView.requestRender()
+        }
+        gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+
+            override fun onDoubleTap(e: MotionEvent): Boolean = glView.performClick()
+        })
         // Sensible local default until the PC sends its own: 63 mm lens spacing.
         renderer.params = StereoRenderer.Params(ipdPx = 63f / 25.4f * resources.displayMetrics.xdpi)
         glView.setRenderer(renderer)
@@ -140,8 +218,11 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
     }
 
     override fun onPause() {
+        approved = false
+        updateMic(false, "")
         client?.stop()
         client = null
+        stopHeadTracking()
         stopDecoder()
         stopAudio()
         glView.onPause()
@@ -208,8 +289,21 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
             }
         }
         val old = renderer.params
+        val stereo = o.optBoolean("stereo", old.stereo)
+        val trackHead = stereo && o.optBoolean("head_tracking")
+        val centerRequest = o.optLong("head_center_request")
+        runOnUiThread {
+            if (client == null) return@runOnUiThread
+            updateMic(o.optBoolean("mic"), o.optString("session"))
+            renderer.headTracking = headTracking.setEnabled(trackHead)
+            if (centerRequest != headCenterRequest) {
+                headCenterRequest = centerRequest
+                headTracking.recenter()
+            }
+            glView.requestRender()
+        }
         renderer.params = StereoRenderer.Params(
-            stereo = o.optBoolean("stereo", old.stereo),
+            stereo = stereo,
             ipdPx = o.optDouble("ipd_px", old.ipdPx.toDouble()).toFloat(),
             scale = o.optDouble("scale", old.scale.toDouble()).toFloat(),
             vOffPx = o.optDouble("v_off", old.vOffPx.toDouble()).toFloat(),
@@ -224,6 +318,8 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
             zoomY = o.optDouble("zoom_y", old.zoomY.toDouble()).toFloat(),
             hOffPx = o.optDouble("h_off", old.hOffPx.toDouble()).toFloat(),
             fitMode = o.optInt("fit", old.fitMode),
+            sharpness = o.optDouble("sharpness", 0.0).toFloat().coerceIn(0f, 1f),
+            readingZoom = o.optDouble("reading_zoom", 1.0).toFloat().coerceIn(1f, 2.5f),
         )
         val rate = o.optInt("audio_rate", 0)
         val ch = o.optInt("audio_ch", 2)
@@ -231,10 +327,11 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
             synchronized(lock) {
                 if (audio == null || audioRate != rate || audioCh != ch) {
                     audio?.stop()
-                    audio = try { AudioPlayer(rate, ch) } catch (_: Exception) { null }
+                    audio = try { AudioPlayer(getSystemService(android.media.AudioManager::class.java), rate, ch) } catch (_: Exception) { null }
                     audioRate = rate
                     audioCh = ch
                 }
+                audio?.route(o.optInt("output"))
                 audio?.setVolume(o.optDouble("volume", 1.0).toFloat())
             }
         } else if (o.has("audio_rate")) {
@@ -255,6 +352,8 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
         glView.requestRender()
     }
 
+    override fun onLostFrame() { decoder?.lostFrame() }
+
     override fun onVideo(data: ByteArray, len: Int) {
         decoder?.feed(data, len)
     }
@@ -263,6 +362,8 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
         val d = decoder?.takeStats() ?: IntArray(5)
         return JSONObject().apply {
             put("health", 1)
+            put("mic_route", mic?.route ?: "Off")
+            put("speaker_route", audio?.actualOutput() ?: "Off")
             put("rx", rxFrames)
             put("rx_gap", rxMaxGapMs)
             put("kbps", rxKbps)
@@ -285,7 +386,13 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
         audioRate = 0
     }
 
+    private fun stopHeadTracking() {
+        renderer.headTracking = false
+        headTracking.setEnabled(false)
+    }
+
     override fun onDisconnected() {
+        runOnUiThread { updateMic(false, ""); stopHeadTracking() }
         stopDecoder()
         stopAudio()
         synchronized(lock) { wantW = 0; wantH = 0 }
@@ -306,6 +413,8 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
         val dm = resources.displayMetrics
         val refresh = display?.refreshRate ?: 60f
         return JSONObject().apply {
+            session = java.util.UUID.randomUUID().toString()
+            put("session", session)
             put("app", "golagol")
             put("w", maxOf(bounds.width(), bounds.height()))
             put("h", minOf(bounds.width(), bounds.height()))

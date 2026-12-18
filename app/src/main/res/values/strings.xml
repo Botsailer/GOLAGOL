@@ -4,4 +4,7 @@
     <string name="hello_android_xr">Hello Android XR.</string>
     <string name="switch_to_home_space">Switch to Home Space</string>
     <string name="switch_to_full_space">Switch to Full Space</string>
+    <string name="mic_reason">Send microphone audio to GOLAGOL on this PC over USB while the viewer is open? A wired headset mic takes priority over the phone mic. Bluetooth input is excluded.</string>
+    <string name="mic_settings">Microphone access is blocked. Enable it in app settings to use the phone mic.</string>
+    <string name="settings">Settings</string>
 </resources>

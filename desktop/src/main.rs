@@ -100,8 +100,27 @@ fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 fn slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &str, step: f64) {
     ui.horizontal(|ui| {
-        ui.add_sized([190.0, 18.0], egui::Label::new(label));
-        ui.add(egui::Slider::new(v, range).step_by(step).clamping(egui::SliderClamping::Always));
+        let name = ui.add_sized([190.0, 18.0], egui::Label::new(label).sense(egui::Sense::click()));
+        let rail = ui.add(egui::Slider::new(v, range.clone()).step_by(step).show_value(false))
+            .labelled_by(name.id);
+        if ui.is_enabled() && (name.clicked() || rail.is_pointer_button_down_on()) {
+            rail.request_focus();
+        }
+        if ui.is_enabled() && rail.has_focus() {
+            // egui steps horizontal sliders on Left/Right. Keep Up/Down here too.
+            ui.memory_mut(|m| m.set_focus_lock_filter(rail.id, egui::EventFilter {
+                horizontal_arrows: true, vertical_arrows: true, ..Default::default()
+            }));
+            let delta = ui.input(|i| i.num_presses(egui::Key::ArrowUp) as i32
+                - i.num_presses(egui::Key::ArrowDown) as i32);
+            if delta != 0 {
+                *v = ((*v as f64 + delta as f64 * step) as f32).clamp(*range.start(), *range.end());
+            }
+            ui.painter().rect_stroke(rail.rect.expand(1.0), 4.0,
+                ui.visuals().selection.stroke, egui::StrokeKind::Outside);
+        }
+        ui.add(egui::DragValue::new(v).range(range).speed(step)
+            .fixed_decimals(if step >= 1.0 { 0 } else if step < 0.01 { 3 } else { 2 }));
     });
 }
 
@@ -111,6 +130,7 @@ fn chip(ui: &mut egui::Ui, color: Color32, text: impl Into<String>) {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let mut apply_reading = false;
         let before = self.core.cfg();
         let mut c = before.clone();
         let dev = self.adb.state();
@@ -159,7 +179,7 @@ impl eframe::App for App {
                         h.shown, h.show_gap, h.capture_gap_ms, h.drop + h.wait_key + h.pc_drop
                     ));
                     chip(ui, Color32::GRAY, format!(
-                        "{:.1} Mbit/s over USB · {} ms max write · {} MiB Java heap",
+                        "{:.1} Mbit/s video · {} ms max write · {} MiB Java heap",
                         h.kbps as f32 / 1000.0, h.send_max_ms, h.heap_mb
                     ));
                 }
@@ -229,8 +249,32 @@ impl eframe::App for App {
                 });
 
                 section(ui, "3  Picture (changes show instantly)", |ui| {
+                    ui.small("Click a slider label or drag the slider, then use arrow keys to fine-tune.");
                     ui.checkbox(&mut c.native_render, "Native phone resolution")
                         .on_hover_text("Use the phone’s full render resolution for small text. Turn off to use less graphics memory.");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut c.head_tracking, "Head tracking (gyro)");
+                        if ui.add_enabled(c.stereo && c.head_tracking && connected, egui::Button::new("Set current view as center")).clicked() {
+                            self.core.recenter_head();
+                            self.pending_push = true;
+                        }
+                    });
+                    if ui.button("Reading preset (up to 1920 px, 60 fps)").clicked() {
+                        c.native_render = true;
+                        c.stereo = true;
+                        c.head_tracking = true;
+                        c.reading_zoom = 1.8;
+                        c.sharpness = 0.55;
+                        c.auto = false;
+                        c.stream_width = 1920;
+                        c.fps = 60;
+                        c.bitrate_mbps = 45.0;
+                        apply_reading = true;
+                    }
+                    slider(ui, &mut c.sharpness, 0.0..=1.0, "Text sharpness", 0.05);
+                    ui.add_enabled_ui(c.stereo && c.head_tracking, |ui| {
+                        slider(ui, &mut c.reading_zoom, 1.0..=2.5, "Reading zoom", 0.05);
+                    });
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Fit:");
                         ui.radio_value(&mut c.fit, 0, "Whole picture");
@@ -269,15 +313,42 @@ impl eframe::App for App {
                         c.h_off = 0.0; c.v_off = 0.0; c.converge = 0.0; c.rot = 0.0; c.k1 = 0.0; c.k2 = 0.0;
                         c.brightness = 1.0; c.ppi = 0.0; c.fit = d.fit; c.flip_h = false; c.flip_v = false;
                         c.native_render = d.native_render;
+                        c.head_tracking = d.head_tracking;
+                        c.sharpness = d.sharpness;
+                        c.reading_zoom = d.reading_zoom;
                     }
                 });
 
                 section(ui, "4  Sound", |ui| {
                     ui.checkbox(&mut c.audio, "Play PC sound on the phone");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Phone output");
+                        for (id, name) in ["Auto", "Speaker", "3.5 mm", "Bluetooth"].iter().enumerate() {
+                            ui.selectable_value(&mut c.output, id as u8, *name);
+                        }
+                    });
+                    let mut mic = self.core.mic.load(Ordering::Relaxed);
+                    if ui.add_enabled(connected && self.core.usb_ready.load(Ordering::Relaxed),
+                        egui::Checkbox::new(&mut mic, "USB phone mic (install VB-CABLE if needed)")).changed() {
+                        self.spawn(move |core| {
+                            if mic && (!audio::ensure_cable(&core) || !core.connected() ||
+                                !core.usb_ready.load(Ordering::Relaxed)) { return; }
+                            core.mic.store(mic, Ordering::SeqCst);
+                            core.push_settings();
+                        });
+                    }
+                    if let Some(h) = self.core.health.lock().unwrap().as_ref() {
+                        ui.small(format!("Active phone output: {}    Microphone: {}", h.speaker_route, h.mic_route));
+                    }
+                    ui.small("In Windows calls select CABLE Output as microphone. Use normal speakers for playback.");
                     slider(ui, &mut c.volume, 0.0..=1.0, "Phone volume", 0.01);
                 });
 
                 egui::CollapsingHeader::new(RichText::new("Advanced stream settings").strong()).show(ui, |ui| {
+                    ui.checkbox(&mut c.bond, "Split large frames across USB + paired Wi-Fi");
+                    if c.bond && !self.core.wifi_ready.load(Ordering::Relaxed) {
+                        ui.small("Waiting for USB and Android Wireless debugging on the same phone.");
+                    }
                     ui.checkbox(&mut c.auto, "Auto (native resolution + the screen's own refresh rate)");
                     ui.add_enabled_ui(!c.auto, |ui| {
                         ui.horizontal(|ui| {
@@ -355,6 +426,7 @@ impl eframe::App for App {
             }
             self.dirty_since = Some(Instant::now());
         }
+        if apply_reading && connected { self.restart_stream(); }
         if self.pending_push {
             if self.last_push.elapsed() >= Duration::from_millis(33) {
                 self.core.push_settings();
@@ -507,5 +579,41 @@ fn main() {
     core.shutdown();
     if let Err(e) = res {
         fatal(&format!("GOLAGOL could not open its window: {e}"));
+    }
+}
+
+#[cfg(test)]
+mod slider_tests {
+    use super::*;
+
+    #[test]
+    fn click_label_then_step_only_the_selected_slider() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        let mut a = 0.50;
+        let mut b = 0.30;
+        let mut frame = |events| {
+            let input = egui::RawInput { events, ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| {
+                slider(ui, &mut a, 0.0..=0.60, "First", 0.05);
+                slider(ui, &mut b, 0.0..=1.00, "Second", 0.05);
+            });
+            ((a * 100.).round() as i32, (b * 100.).round() as i32)
+        };
+        let pos = egui::pos2(90., 10.);
+        let click = |pressed| Event::PointerButton {
+            pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE
+        };
+        frame(vec![]);
+        frame(vec![Event::PointerMoved(pos), click(true)]);
+        assert_eq!(frame(vec![click(false)]), (50, 30));
+        frame(vec![]);
+        for (key, expected) in [(Key::ArrowRight, 55), (Key::ArrowUp, 60),
+            (Key::ArrowUp, 60), (Key::ArrowDown, 55), (Key::ArrowLeft, 50)] {
+            let event = |pressed| Event::Key {
+                key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE
+            };
+            assert_eq!(frame(vec![event(true), event(false)]), (expected, 30), "{key:?}");
+        }
     }
 }

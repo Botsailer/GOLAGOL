@@ -82,6 +82,8 @@ class VideoDecoder(surface: Surface, width: Int, height: Int) {
     }
 
     @Synchronized
+    fun lostFrame() { needKey = true; dropped.incrementAndGet() }
+
     fun feed(data: ByteArray, len: Int) {
         if (!running) return
         outputFailure?.let { throw IllegalStateException("Decoder output failed", it) }

@@ -48,11 +48,15 @@ class StereoRenderer(
          * 2 = fill the eye's whole half of the screen. Zoom ([scale]) is applied on top.
          */
         val fitMode: Int = 0,
+        val sharpness: Float = 0f,
+        val readingZoom: Float = 1f,
     )
 
     @Volatile var params = Params()
     @Volatile var videoW = 0
     @Volatile var videoH = 0
+    @Volatile internal var headPan = HeadPan.CENTER
+    @Volatile internal var headTracking = false
 
     private val newFrame = AtomicBoolean(false)
     private var hasFrame = false
@@ -81,6 +85,8 @@ class StereoRenderer(
     private var uMono = 0
     private var uRot = 0
     private var uFlip = 0
+    private var uDetail = 0
+    private var uReading = 0
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         program = buildProgram()
@@ -96,6 +102,8 @@ class StereoRenderer(
         uMono = GLES20.glGetUniformLocation(program, "uMono")
         uRot = GLES20.glGetUniformLocation(program, "uRot")
         uFlip = GLES20.glGetUniformLocation(program, "uFlip")
+        uDetail = GLES20.glGetUniformLocation(program, "uDetail")
+        uReading = GLES20.glGetUniformLocation(program, "uReading")
 
         val t = IntArray(1)
         GLES20.glGenTextures(1, t, 0)
@@ -188,6 +196,10 @@ class StereoRenderer(
         GLES20.glUniform1f(uMono, if (p.stereo) 0f else 1f)
         GLES20.glUniform2f(uRot, Math.cos(rad).toFloat(), Math.sin(rad).toFloat())
         GLES20.glUniform2f(uFlip, if (p.flipH) -1f else 1f, if (p.flipV) -1f else 1f)
+        val tracking = p.stereo && headTracking
+        val pan = if (tracking) headPan else HeadPan.CENTER
+        GLES20.glUniform3f(uDetail, 1f / vw, 1f / vh, p.sharpness)
+        GLES20.glUniform3f(uReading, pan.x, pan.y, if (tracking) 1f / p.readingZoom else 1f)
 
         GLES20.glEnableVertexAttribArray(0)
         GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quad)
@@ -242,21 +254,36 @@ class StereoRenderer(
             uniform float uMono;
             uniform vec2 uRot;
             uniform vec2 uFlip;
+            uniform vec3 uDetail;
+            uniform vec3 uReading;
             void main() {
                 vec2 p = gl_FragCoord.xy * uPixelScale;
                 vec2 c = (uMono > 0.5) ? uCenterL : ((p.x < uRes.x * 0.5) ? uCenterL : uCenterR);
                 vec2 o = p - c;
-                vec2 q = vec2(uRot.x * o.x + uRot.y * o.y, -uRot.y * o.x + uRot.x * o.y);
+                mat2 rotation = mat2(uRot.x, -uRot.y, uRot.y, uRot.x);
+                vec2 q = rotation * o;
                 vec2 d = q / uHalf * uFlip;
                 float r2 = dot(d, d);
                 d *= 1.0 + uK.x * r2 + uK.y * r2 * r2;
-                vec2 uv = d * 0.5 + 0.5;
-                if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+                vec2 pan = clamp((rotation * uReading.xy) * uFlip, -1.0, 1.0);
+                vec2 uv = (d * uReading.z + pan) * 0.5 + 0.5;
+                if (any(greaterThan(abs(d), vec2(1.0))) ||
+                    any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
                     gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                     return;
                 }
                 vec2 t = (uStm * vec4(uv, 0.0, 1.0)).xy;
-                gl_FragColor = vec4(texture2D(uTex, t).rgb * uBright, 1.0);
+                vec3 rgb = texture2D(uTex, t).rgb;
+                if (uDetail.z > 0.0) {
+                    vec2 x = vec2(uDetail.x, 0.0);
+                    vec2 y = vec2(0.0, uDetail.y);
+                    vec3 avg = (texture2D(uTex,t+x).rgb + texture2D(uTex,t-x).rgb
+                              + texture2D(uTex,t+y).rgb + texture2D(uTex,t-y).rgb) * 0.25;
+                    // Limit halos and avoid boosting chroma fringing around thin glyphs.
+                    float edge = dot(rgb - avg, vec3(0.2126, 0.7152, 0.0722));
+                    rgb += clamp(edge * uDetail.z, -0.10, 0.10);
+                }
+                gl_FragColor = vec4(rgb * uBright, 1.0);
             }
         """
     }

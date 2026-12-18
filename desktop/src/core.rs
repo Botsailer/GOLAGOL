@@ -42,6 +42,8 @@ pub struct Health {
     pub show_gap: u32,
     pub drop: u32,
     pub wait_key: u32,
+    pub mic_route: String,
+    pub speaker_route: String,
     pub heap_mb: u32,
     pub pc_drop: u32,
     pub send_max_ms: u32,
@@ -86,6 +88,11 @@ pub struct Core {
     audio: Mutex<Option<AudioHandle>>,
     audio_rate: Mutex<u32>,
     restore_gen: AtomicU64,
+    pub mic: AtomicBool,
+    pub wifi_ready: AtomicBool,
+    pub usb_ready: AtomicBool,
+    session: Mutex<String>,
+    head_center_request: AtomicU64,
     pub ffmpeg: PathBuf,
     pub info: Mutex<Option<StreamInfo>>,
     geom: Mutex<Option<(u32, u32)>>,
@@ -114,6 +121,7 @@ fn tz_offset_secs() -> i64 {
 struct PacketWriter {
     socket: TcpStream,
     packet: Vec<u8>,
+    wifi: Option<TcpStream>,
 }
 
 impl Core {
@@ -140,6 +148,11 @@ impl Core {
             audio: Mutex::new(None),
             audio_rate: Mutex::new(0),
             restore_gen: AtomicU64::new(0),
+            mic: AtomicBool::new(false),
+            wifi_ready: AtomicBool::new(false),
+            usb_ready: AtomicBool::new(false),
+            session: Mutex::new(String::new()),
+            head_center_request: AtomicU64::new(0),
             ffmpeg,
             info: Mutex::new(None),
             geom: Mutex::new(None),
@@ -181,6 +194,12 @@ impl Core {
         self.logs.lock().unwrap().iter().cloned().collect()
     }
 
+    pub fn reconnect(&self) {
+        if let Some(w) = self.writer.lock().unwrap().as_ref() {
+            let _ = w.socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
     pub fn connected(&self) -> bool {
         self.writer.lock().unwrap().is_some()
     }
@@ -213,6 +232,34 @@ impl Core {
             return;
         }
         let Ok(hello) = serde_json::from_str::<serde_json::Value>(&line) else { return };
+        if hello["role"] == "wifi" {
+            if !self.wifi_ready.load(Ordering::Relaxed) || !self.cfg().bond { return; }
+            let mut guard = self.writer.lock().unwrap();
+            let session = self.session.lock().unwrap();
+            if session.len() == 36 && hello["session"].as_str() == Some(session.as_str())
+                && let Some(writer) = guard.as_mut() {
+                let _ = conn.set_write_timeout(Some(Duration::from_millis(15)));
+                writer.wifi = Some(conn);
+                drop(guard);
+                self.log("USB + Wi-Fi video connected");
+            }
+            return;
+        }
+        if hello["role"] == "mic" {
+            let id = self.conn_id.load(Ordering::SeqCst);
+            let session = self.session.lock().unwrap().clone();
+            let active = || self.mic.load(Ordering::Relaxed) && self.usb_ready.load(Ordering::Relaxed)
+                && self.conn_id.load(Ordering::SeqCst) == id && self.connected();
+            if active() && session.len() == 36 && session.is_ascii()
+                && hello["proof"].as_str() == Some(&session[..18]) {
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                if let Err(e) = crate::audio::phone_mic(conn, &session[18..], active) {
+                    if active() { self.log(format!("Phone mic: {e}")); }
+                }
+            }
+            return;
+        }
+        if hello["app"] != "golagol" { return; }
         let phone = Phone {
             w: hello["w"].as_f64().unwrap_or(1920.0),
             h: hello["h"].as_f64().unwrap_or(1080.0),
@@ -236,7 +283,8 @@ impl Core {
             self.stop_stream();
             self.stop_audio();
             id = self.conn_id.fetch_add(1, Ordering::SeqCst) + 1;
-            let writer = PacketWriter { socket, packet: Vec::new() };
+            *self.session.lock().unwrap() = hello["session"].as_str().unwrap_or("").to_owned();
+            let writer = PacketWriter { socket, wifi: None, packet: Vec::new() };
             if let Some(old) = self.writer.lock().unwrap().replace(writer) {
                 let _ = old.socket.shutdown(std::net::Shutdown::Both);
             }
@@ -280,11 +328,20 @@ impl Core {
 
     fn on_health(&self, line: &str) {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else { return };
+        if v["wifi_failed"] == true {
+            if let Some(writer) = self.writer.lock().unwrap().as_mut() {
+                if writer.wifi.take().is_none() { return; }
+            }
+            self.log("Wi-Fi delayed. Resuming USB video.");
+            return;
+        }
         if v.get("health").is_none() {
             return;
         }
         let n = |k: &str| v[k].as_u64().unwrap_or(0) as u32;
         let h = Health {
+            mic_route: v["mic_route"].as_str().unwrap_or("Off").into(),
+            speaker_route: v["speaker_route"].as_str().unwrap_or("Off").into(),
             rx: n("rx"), rx_gap: n("rx_gap"), kbps: n("kbps"), shown: n("shown"), show_gap: n("show_gap"),
             drop: n("drop"), wait_key: n("wait_key"), heap_mb: n("heap_mb"),
             pc_drop: self.pc_drops.swap(0, Ordering::Relaxed) as u32,
@@ -310,16 +367,7 @@ impl Core {
     pub fn send_packet(&self, typ: u8, payload: &[u8]) -> bool {
         let mut w = self.writer.lock().unwrap();
         let Some(s) = w.as_mut() else { return false };
-        s.packet.clear();
-        s.packet.push(typ);
-        s.packet.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-        s.packet.extend_from_slice(payload);
-        if s.socket.write_all(&s.packet).is_err() {
-            // A partial packet makes the byte stream unusable. Wake the reader to reconnect.
-            let _ = s.socket.shutdown(std::net::Shutdown::Both);
-            return false;
-        }
-        true
+        s.send(typ, payload)
     }
 
     // ------------------------------------------------------------- settings
@@ -333,6 +381,11 @@ impl Core {
             "brightness": c.brightness, "stereo": c.stereo, "rot": c.rot, "h_off": c.h_off,
             "zoom_x": c.zoom_x, "zoom_y": c.zoom_y, "flip_h": c.flip_h, "flip_v": c.flip_v,
             "volume": c.volume, "fit": c.fit, "native_render": c.native_render,
+            "sharpness": c.sharpness, "head_tracking": c.head_tracking, "reading_zoom": c.reading_zoom,
+            "head_center_request": self.head_center_request.load(Ordering::Relaxed),
+            "bond": c.bond && self.wifi_ready.load(Ordering::Relaxed),
+            "mic": self.mic.load(Ordering::Relaxed) && self.usb_ready.load(Ordering::Relaxed),
+            "session": self.session.lock().unwrap().clone(), "output": c.output,
             "audio_rate": *self.audio_rate.lock().unwrap(), "audio_ch": 2,
         });
         if let Some((w, h)) = *self.geom.lock().unwrap() {
@@ -342,7 +395,15 @@ impl Core {
         v.to_string()
     }
 
+    pub fn recenter_head(&self) {
+        self.head_center_request.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn push_settings(&self) {
+        if (!self.cfg().bond || !self.wifi_ready.load(Ordering::Relaxed))
+            && let Some(writer) = self.writer.lock().unwrap().as_mut() {
+            writer.wifi = None;
+        }
         self.send_packet(0, self.settings_json().as_bytes());
     }
 
@@ -638,6 +699,7 @@ impl Core {
     pub fn start_audio(self: &Arc<Self>) {
         self.stop_audio();
         if !self.cfg().audio || !self.connected() {
+            self.push_settings();
             return;
         }
         match crate::audio::start(self.clone()) {
@@ -897,6 +959,68 @@ fn rtp_loop(sock: &UdpSocket, alive: &AtomicBool, queue: &AuQueue, core: &Core, 
                 queue.cv.notify_one();
             }
             au.clear();
+        }
+    }
+}
+
+impl PacketWriter {
+    fn send(&mut self, typ: u8, payload: &[u8]) -> bool {
+        self.packet.clear();
+        // Send the tail first so both transports can drain concurrently.
+        let mut end = payload.len();
+        if typ == 1 && end >= 32768 && let Some(link) = self.wifi.as_mut() {
+            let split = end - end / 4;
+            if link.write_all(&payload[split..]).is_ok() {
+                end = split;
+            } else {
+                self.wifi = None;
+            }
+        }
+        self.packet.push(if end == payload.len() { typ } else { 3 });
+        self.packet.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        self.packet.extend_from_slice(&payload[..end]);
+        if self.socket.write_all(&self.packet).is_err() {
+            // A partial packet makes the byte stream unusable. Wake the reader to reconnect.
+            let _ = self.socket.shutdown(std::net::Shutdown::Both);
+            return false;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    use std::io::Read;
+    fn pair() -> (TcpStream, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tx = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let rx = l.accept().unwrap().0;
+        rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        (tx, rx)
+    }
+    #[test]
+    fn split_and_failover() {
+        let (socket, mut usb) = pair();
+        let (wifi, mut radio) = pair();
+        let mut writer = PacketWriter { socket, wifi: Some(wifi), packet: Vec::new() };
+        let bytes: Vec<_> = (0..40003).map(|i| i as u8).collect();
+        for (kind, expected) in [(2, 2), (1, 3), (1, 1)] {
+            assert!(writer.send(kind, &bytes));
+            let mut header = [0u8; 5];
+            usb.read_exact(&mut header).unwrap();
+            assert_eq!(header[0], expected);
+            assert_eq!(u32::from_be_bytes(header[1..].try_into().unwrap()) as usize, bytes.len());
+            let mut received = vec![0; bytes.len()];
+            if expected == 3 {
+                let cut = bytes.len() - bytes.len()/4;
+                usb.read_exact(&mut received[..cut]).unwrap();
+                radio.read_exact(&mut received[cut..]).unwrap();
+                writer.wifi.as_ref().unwrap().shutdown(std::net::Shutdown::Both).unwrap();
+            } else {
+                usb.read_exact(&mut received).unwrap();
+            }
+            assert_eq!(received, bytes);
         }
     }
 }

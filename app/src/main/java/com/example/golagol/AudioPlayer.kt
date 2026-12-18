@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
  * Writes happen on their own thread; if it falls behind, old chunks are dropped so audio
  * never drifts far from the picture.
  */
-class AudioPlayer(sampleRate: Int, channels: Int) {
+class AudioPlayer(private val manager: android.media.AudioManager, sampleRate: Int, channels: Int) {
     private val queue = ArrayBlockingQueue<ByteArray>(MAX_QUEUED)
     private val track: AudioTrack
     @Volatile private var running = true
@@ -46,6 +46,44 @@ class AudioPlayer(sampleRate: Int, channels: Int) {
         }, "audio-out").also { it.start() }
     }
 
+    private var output = 0
+    private val devices = object : android.media.AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>) = route(output)
+        override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) = route(output)
+    }
+
+    init { manager.registerAudioDeviceCallback(devices, android.os.Handler(android.os.Looper.getMainLooper())) }
+
+    @Synchronized fun route(choice: Int) {
+        if (!running) return
+        output = choice
+        val target = manager.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
+            when (choice) {
+                1 -> it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                2 -> it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                3 -> it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER
+                else -> false
+            }
+        }
+        track.preferredDevice = target
+    }
+
+    @Synchronized fun actualOutput(): String {
+        if (!running) return "Off"
+        return when (track.routedDevice?.type) {
+            android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Speaker"
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "3.5 mm"
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth"
+            else -> "System"
+        }
+    }
+
     fun setVolume(v: Float) {
         try { track.setVolume(v.coerceIn(0f, 1f)) } catch (_: Exception) {}
     }
@@ -55,7 +93,8 @@ class AudioPlayer(sampleRate: Int, channels: Int) {
         while (!queue.offer(pcm)) queue.poll() // drop oldest
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
+        manager.unregisterAudioDeviceCallback(devices)
         running = false
         try { thread.join(200) } catch (_: Exception) {}
         try { track.stop() } catch (_: Exception) {}
