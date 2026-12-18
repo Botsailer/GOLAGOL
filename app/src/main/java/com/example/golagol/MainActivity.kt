@@ -1,7 +1,6 @@
 package com.example.golagol
 
 import android.graphics.Color
-import android.graphics.PixelFormat
 import android.hardware.SensorManager
 import android.opengl.EGL14
 import android.opengl.GLSurfaceView
@@ -200,10 +199,8 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
                 attribute(it, EGL10.EGL_STENCIL_SIZE) == 0 &&
                 attribute(it, EGL10.EGL_SAMPLE_BUFFERS) == 0
         }
-        // Prefer the smaller native framebuffer when the driver offers it.
+        // Prefer 8-bit color to keep antialiased glyph edges free of RGB565 dithering.
         return flat.firstOrNull {
-            attribute(it, EGL10.EGL_NATIVE_VISUAL_ID) == PixelFormat.RGB_565
-        } ?: flat.firstOrNull {
             attribute(it, EGL10.EGL_RED_SIZE) >= 8 &&
                 attribute(it, EGL10.EGL_GREEN_SIZE) >= 8 &&
                 attribute(it, EGL10.EGL_BLUE_SIZE) >= 8 &&
@@ -362,6 +359,9 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
         val d = decoder?.takeStats() ?: IntArray(5)
         return JSONObject().apply {
             put("health", 1)
+            val pan = renderer.headPan
+            put("pan_x", (pan.x * 100).roundToInt())
+            put("pan_y", (pan.y * 100).roundToInt())
             put("mic_route", mic?.route ?: "Off")
             put("speaker_route", audio?.actualOutput() ?: "Off")
             put("rx", rxFrames)

@@ -30,6 +30,31 @@ class HeadTrackingTest {
         assertEquals(angle / 0.38f, pan.y, 0.0001f)
     }
 
+    @Test
+    fun fullTiltCannotPanBeyondTheDesktop() {
+        for (zoom in listOf(1f, 1.35f, 1.5f, 2.05f, 2.5f)) {
+            val span = 1f / zoom
+            val travel = readingTravel(span)
+            assertEquals(1f, span + travel, 0.00001f)
+            assertEquals(-1f, -span - travel, 0.00001f)
+        }
+    }
+
+    @Test
+    fun pitchIsIndependentOfYawInBothDirections() {
+        for (p in listOf(-0.23f, 0.23f)) {
+            val a = 0.45f
+            val pose = floatArrayOf(cos(a), sin(a)*sin(p), sin(a)*cos(p),
+                0f, cos(p), -sin(p), -sin(a), cos(a)*sin(p), cos(a)*cos(p))
+            assertEquals(p / 0.38f, calculateHeadPan(yaw(0f), pose).y, 0.0001f)
+        }
+    }
+
+    @Test
+    fun fitAccountsForOffsetsAndConvergence() {
+        assertEquals(1268f, stereoWidth(2712f, 721f, 2078f), 0.01f)
+    }
+
     private fun yaw(angle: Float) =
         floatArrayOf(cos(angle), 0f, sin(angle), 0f, 1f, 0f, -sin(angle), 0f, cos(angle))
 }

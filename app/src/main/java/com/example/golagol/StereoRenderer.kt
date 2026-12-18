@@ -87,6 +87,7 @@ class StereoRenderer(
     private var uFlip = 0
     private var uDetail = 0
     private var uReading = 0
+    private var uPixelMatch = 0
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         program = buildProgram()
@@ -103,6 +104,7 @@ class StereoRenderer(
         uRot = GLES20.glGetUniformLocation(program, "uRot")
         uFlip = GLES20.glGetUniformLocation(program, "uFlip")
         uDetail = GLES20.glGetUniformLocation(program, "uDetail")
+        uPixelMatch = GLES20.glGetUniformLocation(program, "uPixelMatch")
         uReading = GLES20.glGetUniformLocation(program, "uReading")
 
         val t = IntArray(1)
@@ -159,12 +161,11 @@ class StereoRenderer(
         val size = displaySize
         val w = (size?.width ?: bufferW).toFloat()
         val h = (size?.height ?: bufferH).toFloat()
-        // Stereo: fit each picture around its lens centre without crossing the middle line or the
-        // outer screen edge, so nothing gets cut off at scale 1 (zoom beyond that is still possible).
-        val availW = if (p.stereo) {
-            val lensX = (w / 2f - p.ipdPx / 2f).coerceIn(1f, w / 2f - 1f)
-            2f * min(lensX, w / 2f - lensX)
-        } else w
+        val cy = h / 2f + p.vOffPx
+        val lx = (if (p.stereo) w / 2f - p.ipdPx / 2f + p.convergePx else w / 2f) + p.hOffPx
+        val rx = (if (p.stereo) w / 2f + p.ipdPx / 2f - p.convergePx else w / 2f) + p.hOffPx
+        val availW = if (p.stereo) stereoWidth(w, lx, rx) else w
+        val availH = (2f * min(cy, h - cy)).coerceAtLeast(2f)
         // Rotated close to 90/270 degrees: the image's width runs along the screen's height.
         val rotNorm = ((p.rotation % 180f) + 180f) % 180f
         val sideways = rotNorm in 45f..135f
@@ -173,13 +174,10 @@ class StereoRenderer(
         val fit = when (p.fitMode) {
             1 -> h / effH
             2 -> maxOf((if (p.stereo) w / 2f else w) / effW, h / effH)
-            else -> min(availW / effW, h / effH)
+            else -> min(availW / effW, availH / effH)
         } * p.scale
         val halfX = vw * fit / 2f * p.zoomX
         val halfY = vh * fit / 2f * p.zoomY
-        val cy = h / 2f + p.vOffPx
-        val lx = (if (p.stereo) w / 2f - p.ipdPx / 2f + p.convergePx else w / 2f) + p.hOffPx
-        val rx = (if (p.stereo) w / 2f + p.ipdPx / 2f - p.convergePx else w / 2f) + p.hOffPx
         val rad = Math.toRadians(p.rotation.toDouble())
 
         GLES20.glUseProgram(program)
@@ -199,7 +197,16 @@ class StereoRenderer(
         val tracking = p.stereo && headTracking
         val pan = if (tracking) headPan else HeadPan.CENTER
         GLES20.glUniform3f(uDetail, 1f / vw, 1f / vh, p.sharpness)
-        GLES20.glUniform3f(uReading, pan.x, pan.y, if (tracking) 1f / p.readingZoom else 1f)
+        val inverseZoom = if (tracking) 1f / p.readingZoom else 1f
+        // At near-native scale, align one decoded pixel with one physical pixel.
+        // Only snap a flat, unstretched, unrotated image in a full-resolution buffer.
+        val pixelMatch = tracking && inverseZoom < 1f && w == bufferW.toFloat() && h == bufferH.toFloat() &&
+            kotlin.math.abs(p.rotation) < 0.0001f && kotlin.math.abs(p.k1) < 0.000001f &&
+            kotlin.math.abs(p.k2) < 0.000001f && kotlin.math.abs(p.zoomX - p.zoomY) < 0.000001f &&
+            kotlin.math.abs(fit * p.zoomX / inverseZoom - 1f) < 0.025f && fit * p.zoomX < 1f
+        val span = if (pixelMatch) fit * p.zoomX else inverseZoom
+        GLES20.glUniform4f(uReading, pan.x, pan.y, span, readingTravel(span))
+        GLES20.glUniform1f(uPixelMatch, if (pixelMatch) 1f else 0f)
 
         GLES20.glEnableVertexAttribArray(0)
         GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quad)
@@ -255,7 +262,8 @@ class StereoRenderer(
             uniform vec2 uRot;
             uniform vec2 uFlip;
             uniform vec3 uDetail;
-            uniform vec3 uReading;
+            uniform vec4 uReading;
+            uniform float uPixelMatch;
             void main() {
                 vec2 p = gl_FragCoord.xy * uPixelScale;
                 vec2 c = (uMono > 0.5) ? uCenterL : ((p.x < uRes.x * 0.5) ? uCenterL : uCenterR);
@@ -266,11 +274,16 @@ class StereoRenderer(
                 float r2 = dot(d, d);
                 d *= 1.0 + uK.x * r2 + uK.y * r2 * r2;
                 vec2 pan = clamp((rotation * uReading.xy) * uFlip, -1.0, 1.0);
-                vec2 uv = (d * uReading.z + pan) * 0.5 + 0.5;
+                vec2 uv = (d * uReading.z + pan * uReading.w) * 0.5 + 0.5;
                 if (any(greaterThan(abs(d), vec2(1.0))) ||
                     any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
                     gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                     return;
+                }
+                if (uPixelMatch > 0.5) {
+                    vec2 origin = (pan * uReading.w + 1.0) * 0.5;
+                    vec2 pixel = floor(origin / uDetail.xy) + floor(q * uFlip);
+                    uv = clamp((pixel + 0.5) * uDetail.xy, 0.5 * uDetail.xy, 1.0 - 0.5 * uDetail.xy);
                 }
                 vec2 t = (uStm * vec4(uv, 0.0, 1.0)).xy;
                 vec3 rgb = texture2D(uTex, t).rgb;

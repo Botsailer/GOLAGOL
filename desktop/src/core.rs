@@ -42,6 +42,7 @@ pub struct Health {
     pub show_gap: u32,
     pub drop: u32,
     pub wait_key: u32,
+    pub pan: (i64, i64),
     pub mic_route: String,
     pub speaker_route: String,
     pub heap_mb: u32,
@@ -340,6 +341,7 @@ impl Core {
         }
         let n = |k: &str| v[k].as_u64().unwrap_or(0) as u32;
         let h = Health {
+            pan: (v["pan_x"].as_i64().unwrap_or(0), v["pan_y"].as_i64().unwrap_or(0)),
             mic_route: v["mic_route"].as_str().unwrap_or("Off").into(),
             speaker_route: v["speaker_route"].as_str().unwrap_or("Off").into(),
             rx: n("rx"), rx_gap: n("rx_gap"), kbps: n("kbps"), shown: n("shown"), show_gap: n("show_gap"),

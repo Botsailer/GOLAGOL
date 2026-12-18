@@ -98,6 +98,23 @@ fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(6.0);
 }
 
+// Reset image geometry without changing calibrated lens centers or spacing.
+fn fit_desktop(c: &mut config::Config, zoom: f32) {
+    c.native_render = true;
+    c.stereo = true;
+    c.head_tracking = true;
+    c.reading_zoom = zoom;
+    c.fit = 0;
+    c.scale = 1.0;
+    c.zoom_x = 1.0;
+    c.zoom_y = 1.0;
+    c.rot = 0.0;
+    c.k1 = 0.0;
+    c.k2 = 0.0;
+    c.brightness = 1.0;
+    c.sharpness = 0.25;
+}
+
 fn slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &str, step: f64) {
     ui.horizontal(|ui| {
         let name = ui.add_sized([190.0, 18.0], egui::Label::new(label).sense(egui::Sense::click()));
@@ -259,12 +276,18 @@ impl eframe::App for App {
                             self.pending_push = true;
                         }
                     });
+                    if c.stereo && c.head_tracking {
+                        if let Some(h) = self.core.health.lock().unwrap().as_ref() {
+                            ui.small(format!("Head position   X {:+}%   Y {:+}%   |   Recenter while looking straight ahead", h.pan.0, h.pan.1));
+                        }
+                    }
+                    if ui.button("Show entire desktop").clicked() {
+                        fit_desktop(&mut c, 1.0);
+                    }
                     if ui.button("Reading preset (up to 1920 px, 60 fps)").clicked() {
-                        c.native_render = true;
-                        c.stereo = true;
-                        c.head_tracking = true;
-                        c.reading_zoom = 1.8;
-                        c.sharpness = 0.55;
+                        fit_desktop(&mut c, 1.5);
+                        self.core.recenter_head();
+                        self.pending_push = true;
                         c.auto = false;
                         c.stream_width = 1920;
                         c.fps = 60;
@@ -274,6 +297,9 @@ impl eframe::App for App {
                     slider(ui, &mut c.sharpness, 0.0..=1.0, "Text sharpness", 0.05);
                     ui.add_enabled_ui(c.stereo && c.head_tracking, |ui| {
                         slider(ui, &mut c.reading_zoom, 1.0..=2.5, "Reading zoom", 0.05);
+                        if c.reading_zoom <= 1.0 {
+                            ui.small("Full desktop visible. Raise Reading zoom above 1.00 to pan.");
+                        }
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Fit:");

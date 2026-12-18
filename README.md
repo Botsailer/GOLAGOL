@@ -1,19 +1,80 @@
 # GOLAGOL
 
-GOLAGOL streams a Windows desktop to an Android phone for stereo viewing.
+View a Windows desktop on an Android phone in a two-lens headset. GOLAGOL streams one desktop image and draws it once for each eye. Turn your head to read different parts of a magnified desktop. Both eyes see the same content, so the effect is a flat virtual screen without stereoscopic depth.
 
-Download **GOLAGOL.exe** and **GOLAGOL.apk** from [Releases](https://github.com/Botsailer/GOLAGOL/releases). The Windows x64 app downloads FFmpeg, Android Platform Tools, and the optional virtual display driver's files from their original publishers on first launch. The app checks each archive's SHA-256 hash. Driver installation is available through the virtual display controls in the app.
+**[Download for Windows x64](https://github.com/Botsailer/GOLAGOL/releases/latest/download/GOLAGOL.exe)** · [Android 14+ APK](https://github.com/Botsailer/GOLAGOL/releases/latest/download/GOLAGOL.apk) · [All releases](https://github.com/Botsailer/GOLAGOL/releases)
 
 ## Quick start
 
-1. Download the Windows EXE from the latest release. It includes the matching Android viewer. The standalone APK is for manual installation.
-2. Enable USB debugging on your Android 14 or newer phone. Connect a data-capable USB cable and approve this PC on the phone.
-3. Run GOLAGOL on Windows. Allow the viewer installation if prompted. Start with desktop mirroring and keep the viewer open.
-4. Adjust the picture before putting on the headset. To use a separate desktop, install the virtual display driver from the display controls.
+1. Download **GOLAGOL.exe**. It includes the matching Android viewer. Use the standalone APK only if you prefer manual installation.
+2. Enable **USB debugging** in Android Developer options. Connect a data-capable USB cable and authorize your PC on the phone.
+3. Run the EXE. The release build needs internet access on first launch to download FFmpeg, Android Platform Tools and virtual display driver files. It checks the downloaded archives against pinned SHA-256 hashes.
+4. Allow the viewer installation if prompted. Keep it open and start with **Mirror**. For a separate Windows desktop, install the optional virtual display driver from the display controls.
+5. Choose **Show entire desktop** to check the fit, or **Reading preset** for larger text. Put on the headset, look straight ahead and click **Set current view as center** on the PC. You can also double-tap the phone to recenter.
 
-## Adjust sliders with the keyboard
+## How it works
 
-Click the **label** to select a slider without changing its value, or drag the slider. The selected track has an outline.
+```text
+Windows desktop or virtual display
+    │
+    ▼
+FFmpeg captures the screen and compresses each frame as H.264
+    │  Local RTP packets on the PC
+    ▼
+Rust assembles complete frames and sends them through ADB
+    │  USB, paired Wi-Fi, or both
+    ▼
+Android MediaCodec decodes video into a SurfaceTexture
+    │
+    ▼
+OpenGL ES draws the left and right views using the phone's head position
+```
+
+| Component | Technology | What it does |
+| --- | --- | --- |
+| [Windows controls](desktop/src/main.rs) | Rust, eframe, egui, wgpu | Displays the settings window and sends picture changes to the phone. Serde stores settings as JSON. |
+| [Screen capture and encoding](desktop/src/core.rs) | FFmpeg, Windows Graphics Capture, DXGI Desktop Duplication, GDI | Captures a physical or virtual display. Automatic mode prefers Windows Graphics Capture when available. The encoder probes NVIDIA NVENC, AMD AMF and Intel Quick Sync, with software x264 as a fallback. |
+| [Device connection](desktop/src/adb.rs) | Android Debug Bridge (ADB), TCP | Detects the phone, installs the viewer and creates reverse tunnels. The viewer connects to a local phone port that ADB forwards to the Windows app. |
+| [Android receiver](app/src/main/java/com/example/golagol/StreamClient.kt) | Kotlin, framed video, PCM audio and JSON settings | Reads messages, reuses the video buffer, rejoins split frames and reports playback statistics back to the PC once per second. |
+| [Video decoder](app/src/main/java/com/example/golagol/VideoDecoder.kt) | Android MediaCodec, SurfaceTexture | Requests low-latency H.264 decoding. The renderer samples the decoded texture directly, avoiding a full bitmap copy into the Kotlin heap for every frame. |
+| [Head tracking](app/src/main/java/com/example/golagol/HeadTracking.kt) | Android SensorManager, game rotation vector or rotation vector | Measures horizontal turns and vertical tilt relative to the centered pose. The phone updates the view locally without waiting for the PC to send a new frame. |
+| [Lens rendering](app/src/main/java/com/example/golagol/StereoRenderer.kt) | OpenGL ES 2.0, GLSL | Fits both views around the calibrated lens centers, pans the visible region, corrects distortion and sharpens text. |
+
+The PC uses RTP only for the local handoff from FFmpeg to Rust. The phone receives complete video frames over ADB. The viewer does not require a cloud streaming server.
+
+## USB, Wi-Fi or both
+
+**Wireless ADB runs over Wi-Fi.** USB and Wi-Fi are the two available physical paths. Opening another wireless connection would still share the same radio bandwidth.
+
+| Connection | Video and PC sound | Phone microphone |
+| --- | --- | --- |
+| USB debugging | Yes | Yes |
+| Wireless debugging alone | Yes | No |
+| USB + paired wireless debugging | Yes, with optional video splitting | Yes, over USB |
+
+**Wi-Fi only.** Put both devices on the same trusted network. Enable **Developer options → Wireless debugging** and pair the phone using Android Studio's **Pair Devices Using Wi-Fi**. Check that the device appears in `adb devices`. You can then disconnect USB. Internet-only WAN streaming is unsupported.
+
+**USB + Wi-Fi.** Keep USB connected and wireless debugging enabled. In **Advanced stream settings**, select **Split large frames across USB + paired Wi-Fi**. GOLAGOL checks that the discovered wireless device matches the USB phone. For encoded frames of at least 32 KiB, it sends the first 75% over USB and the final 25% over Wi-Fi. Smaller frames, PC sound and controls stay on USB.
+
+The decoder needs both parts before displaying a split frame. A slow Wi-Fi connection can therefore increase latency. If Wi-Fi stalls, GOLAGOL falls back to USB and may wait for the next keyframe to restore the picture. Disable splitting if USB alone feels smoother.
+
+## Reading and head tracking
+
+| Goal | What to change |
+| --- | --- |
+| See every corner at once | Choose **Show entire desktop**. At 1× the full image fits, so there is no extra area to pan across. |
+| Read small text | Choose **Reading preset**. For mirroring, it requests up to 1920 pixels wide, 60 fps and 45 Mbit/s. It enables native phone rendering, 1.5× reading zoom and light sharpening. |
+| Reach an edge | Enable **Two lenses** and **Head tracking**, then set **Reading zoom** above 1×. Turn left or right for X and tilt up or down for Y. Movement stops at the desktop edges. |
+| Fix a tilted or off-center starting position | Look straight ahead and recenter. Check the live **Head position** X/Y percentages while moving. |
+| Fix tall or narrow letters | Use either preset to restore equal horizontal and vertical scale. Both preserve lens spacing, convergence and offsets, and reset rotation, distortion and brightness. |
+
+Each eye uses roughly half the phone's screen width. Fitting a wide desktop into that space can compress fine strokes. Reading zoom shows a smaller part of the desktop using more pixels per letter. When the scale is close to one source pixel per display pixel, the renderer aligns the pixel grids for an unrotated, unstretched view with lens distortion disabled.
+
+If letters are still too small, increase Windows display scaling or the editor's font size. **Text sharpness** boosts edge contrast. Set it to zero to disable the extra texture samples.
+
+### Keyboard controls
+
+Click a slider **label** to select it without changing its value, or drag the slider. The selected track has an outline.
 
 | Control | Action |
 | --- | --- |
@@ -22,38 +83,33 @@ Click the **label** to select a slider without changing its value, or drag the s
 | Tab or Shift+Tab | Move between controls |
 | Click the number, type a value, then press Enter | Set an exact value |
 
-For example, one step changes reading zoom by 0.05, image zoom by 0.01, or a pixel offset by 1 px. Picture settings update live. Use **Apply (restart stream)** for stream settings that require a restart.
+Picture settings update live. Use **Apply (restart stream)** for stream settings that require a restart.
 
-## Reading in VR
+## Audio and calls
 
-In Picture, choose **Reading preset** for up to 1920 pixels across a mirrored desktop at 60 fps, native phone rendering, 1.8x zoom and moderate sharpening. Adjust **Reading zoom** to enlarge text and **Text sharpness** to control edge contrast. Zero disables the extra texture samples. Face forward, then press **Set current view as center** on the PC or double-tap the phone. Turning your head brings the edges into view. Windows display scaling or editor zoom can increase the source glyph size.
+**PC → phone.** [Rust and CPAL](desktop/src/audio.rs) capture the default Windows playback device through WASAPI loopback. The phone plays 16-bit stereo PCM with [Android AudioTrack](app/src/main/java/com/example/golagol/AudioPlayer.kt). In **Sound**, choose Auto, Speaker, 3.5 mm or Bluetooth. Check the active route because Android can override a preference.
 
-## Phone sound and microphone
+**Phone → PC.** Enable **USB phone mic** and approve microphone access on the phone. [Android AudioRecord](app/src/main/java/com/example/golagol/PhoneMic.kt) captures 48 kHz mono audio. A 3.5 mm headset mic takes priority over the built-in mic. The viewer discards audio from unexpected routes, including Bluetooth inputs. Leaving the viewer stops capture.
 
-The PC mirrors its normal default playback device. In Sound, choose Auto, Speaker, 3.5 mm or Bluetooth. Android may override a preferred route. Check the active route shown in Sound.
+For calls, keep normal speakers as the default Windows output. GOLAGOL sends the phone mic to [VB-CABLE](https://vb-audio.com/Cable/). Select **CABLE Output** as the microphone in the call app. If the driver is missing, GOLAGOL checks the installer archive hash and setup signature before opening setup. Approve installation and restart Windows if requested.
 
-Enable **USB phone mic** and approve the phone prompt. If needed, Windows downloads [VB-CABLE](https://vb-audio.com/Cable/), verifies the archive hash and installer signature, and opens setup. Approve installation and restart Windows if requested. Use **CABLE Output** as the microphone in call apps. Keep normal speakers as the Windows output and reserve the cable for the mic. Input prefers a wired headset mic and otherwise uses the built-in mic. Unexpected routes are discarded. Leaving the phone viewer stops capture.
+## Builds and releases
 
-## USB and Wi-Fi
+The [GitHub Actions workflow](.github/workflows/release.yml) runs on every branch push. A Windows runner tests the Android app, signs the release APK and builds the Rust EXE with that APK embedded. An Ubuntu runner publishes both files. The default branch produces stable releases. Other branches produce prereleases.
 
-Wireless ADB carries data over Wi-Fi. It shares the same network bandwidth as other Wi-Fi traffic. USB and Wi-Fi provide two independent paths.
+The workflow reads `GOLAGOL_KEYSTORE_BASE64` and `GOLAGOL_SIGNING_PASSWORD` from GitHub Actions secrets. The PKCS#12 key alias is `golagol`. Keep a secure backup of the signing key. Android requires matching signatures for in-place updates. Local builds use debug signing when release credentials are absent.
 
-| Connection | Video and PC sound | Phone mic |
-| --- | --- | --- |
-| USB debugging | Yes | Yes |
-| Wireless debugging only | Yes | No |
-| USB + paired Wi-Fi | Yes, with optional video splitting | Yes, via USB |
+### Build locally on Windows
 
-For Wi-Fi only, put the phone and PC on the same trusted network. Enable **Developer options > Wireless debugging** and pair the phone with Android Studio using **Pair Devices Using Wi-Fi**. Confirm the wireless device appears in `adb devices`. Internet-only WAN streaming is unsupported.
+Install the Android SDK, a compatible JDK, Rust with target `x86_64-pc-windows-gnullvm` and the [LLVM-MinGW UCRT x64 toolchain](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215). Add the compiler's `bin` directory to PATH. From the project root in PowerShell, run the following commands.
 
-For both paths, leave wireless debugging enabled and connect USB. Enable **Split large frames across USB + paired Wi-Fi** in Advanced stream settings. With the paired ADB service discovered automatically, video frames of at least 32 KiB send their final quarter over Wi-Fi. Smaller frames, playback and controls stay on USB. Wi-Fi delay can increase frame latency. Turn the option off if USB alone is smoother. Wi-Fi loss may require the next keyframe before video recovers. Wireless ADB alone supports video and playback without the USB mic.
+```powershell
+.\gradlew.bat :app:testDebugUnitTest :app:assembleRelease
+.\desktop\prepare_res.ps1 -ExternalTools
+Push-Location desktop
+cargo test --release --locked --no-default-features
+cargo build --release --locked --no-default-features
+Pop-Location
+```
 
-## Release automation
-
-Pushes to any branch build and test the Android app, build the Windows executable, and publish both files together. Builds from branches other than the default branch are marked as prereleases. The EXE embeds the same signed APK offered as a separate download.
-
-GitHub Actions uses `GOLAGOL_KEYSTORE_BASE64` and `GOLAGOL_SIGNING_PASSWORD` in repository Actions secrets. The PKCS#12 key uses the alias `golagol`. Keep a secure backup of the key and use the same key for future updates. Android may require a one-time manual replacement of an existing APK signed with a different key.
-
-## Local builds
-
-Build the APK with `gradlew.bat :app:assembleRelease`. Put the [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215) UCRT x64 compiler's `bin` directory on PATH and install the Rust `x86_64-pc-windows-gnullvm` target. Run `desktop\prepare_res.ps1 -ExternalTools` from the project directory, then run `cargo build --release --locked --no-default-features` from `desktop`.
+The APK is in `app/build/outputs/apk/release/`. The EXE is in `desktop/target/x86_64-pc-windows-gnullvm/release/`. This build downloads runtime tools on first launch, like the GitHub release.

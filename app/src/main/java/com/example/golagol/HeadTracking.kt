@@ -7,6 +7,7 @@ import android.hardware.SensorManager
 import android.view.Surface
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.hypot
 
 internal data class HeadPan(val x: Float, val y: Float) {
     companion object {
@@ -92,9 +93,19 @@ internal fun calculateHeadPan(reference: FloatArray, screen: FloatArray): HeadPa
     val y = -(reference[1] * screen[2] + reference[4] * screen[5] + reference[7] * screen[8])
     val forward = reference[2] * screen[2] + reference[5] * screen[5] + reference[8] * screen[8]
     val yaw = atan2(x, forward)
-    val pitch = atan2(y, forward)
+    // Elevation is relative to the horizontal plane, even while looking sideways.
+    val pitch = atan2(y, hypot(x, forward))
     return HeadPan(
         (yaw / 0.49f).coerceIn(-1f, 1f),   // about 28 degrees to either side
         (pitch / 0.38f).coerceIn(-1f, 1f), // about 22 degrees up or down
     )
+}
+
+/** Pan in normalized texture space. A viewport with half-span s can move by at most 1-s. */
+internal fun readingTravel(inverseZoom: Float): Float = (1f - inverseZoom).coerceIn(0f, 1f)
+
+/** Equal-sized views must fit around both calibrated optical centers. */
+internal fun stereoWidth(width: Float, left: Float, right: Float): Float {
+    val mid = width * 0.5f
+    return 2f * minOf(left, mid - left, right - mid, width - right).coerceAtLeast(1f)
 }
