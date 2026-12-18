@@ -24,6 +24,8 @@ struct App {
     adb: Arc<Adb>,
     bundle: bundle::Bundle,
     pending_push: bool,
+    calibrate_on_connect: bool,
+    previous_picture: Option<config::Config>,
     last_push: Instant,
     dirty_since: Option<Instant>,
     vdd_busy: Arc<std::sync::atomic::AtomicBool>,
@@ -113,6 +115,49 @@ fn fit_desktop(c: &mut config::Config, zoom: f32) {
     c.k2 = 0.0;
     c.brightness = 1.0;
     c.sharpness = 0.25;
+}
+
+// Mirror the renderer's "whole picture" bounds after neutralizing manual stretch.
+fn text_zoom(c: &config::Config, phone: &core::Phone, size: (u32, u32)) -> Option<f32> {
+    let (vw, vh) = size;
+    if vw == 0 || vh == 0 { return None; }
+    let ppi = if c.ppi > 0.0 { c.ppi as f64 } else { phone.xdpi };
+    let gap = c.lens_mm as f64 * ppi / 25.4 + c.ipd_trim as f64 - 2.0 * c.converge as f64;
+    let width = gap.min(phone.w - gap) - 2.0 * c.h_off.abs() as f64;
+    let height = phone.h - 2.0 * c.v_off.abs() as f64;
+    let fit = (width / vw as f64).min(height / vh as f64);
+    if !fit.is_finite() || fit <= 0.0 { return None; }
+    // Prefer native sampling. Keep the full desktop if it already fits at native size.
+    Some(((100.0 / fit).round() / 100.0).clamp(1.0, 2.5) as f32)
+}
+
+fn restore_picture(c: &mut config::Config, old: &config::Config) {
+    c.native_render = old.native_render;
+    c.stereo = old.stereo;
+    c.head_tracking = old.head_tracking;
+    c.reading_zoom = old.reading_zoom;
+    c.fit = old.fit;
+    c.scale = old.scale;
+    c.zoom_x = old.zoom_x;
+    c.zoom_y = old.zoom_y;
+    c.rot = old.rot;
+    c.k1 = old.k1;
+    c.k2 = old.k2;
+    c.brightness = old.brightness;
+    c.sharpness = old.sharpness;
+}
+
+fn gyro_help(ui: &mut egui::Ui, c: &config::Config, size: Option<(u32, u32)>) {
+    let x = 0.49_f32.to_degrees() / c.gyro_x;
+    let y = 0.38_f32.to_degrees() / c.gyro_y;
+    if c.reading_zoom > 1.0 {
+        ui.small(format!("Tilt from center to edge: X {x:.1} deg, Y {y:.1} deg"));
+        if let Some((w, h)) = size {
+            let travel = (1.0 - c.reading_zoom.recip()) * 0.5;
+            ui.small(format!("Approx. stream pixels per degree: X {:.1}, Y {:.1}",
+                travel * w as f32 / x, travel * h as f32 / y));
+        }
+    }
 }
 
 fn slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &str, step: f64) {
@@ -281,6 +326,36 @@ impl eframe::App for App {
                             ui.small(format!("Head position   X {:+}%   Y {:+}%   |   Recenter while looking straight ahead", h.pan.0, h.pan.1));
                         }
                     }
+                    let size = self.core.info.lock().unwrap().as_ref().map(|i| i.size);
+                    let phone = self.core.phone.lock().unwrap().clone();
+                    let zoom = if connected {
+                        phone.as_ref().zip(size).and_then(|(p, s)| text_zoom(&c, p, s))
+                    } else { None };
+                    ui.horizontal_wrapped(|ui| {
+                        let apply = ui.add_enabled(zoom.is_some(), egui::Button::new("Auto-calibrate text"))
+                            .on_hover_text("Use the live resolution and lens spacing to target one display pixel per stream pixel. Resets stretch, rotation, distortion and brightness.")
+                            .on_disabled_hover_text("Start streaming and check that both lens centers are inside their screen halves.")
+                            .clicked();
+                        if let Some(z) = zoom {
+                            if apply || self.calibrate_on_connect {
+                                self.calibrate_on_connect = false;
+                                self.previous_picture = Some(c.clone());
+                                fit_desktop(&mut c, z);
+                                self.core.log(format!("Auto-calibrated text at {z:.2}x reading zoom"));
+                            }
+                            ui.label(format!("Target {z:.2}x"));
+                        }
+                        if self.previous_picture.is_some() && ui.button("Undo calibration").clicked() {
+                            if let Some(old) = self.previous_picture.take() {
+                                restore_picture(&mut c, &old);
+                            }
+                        }
+                    });
+                    ui.add_enabled_ui(c.stereo && c.head_tracking, |ui| {
+                        slider(ui, &mut c.gyro_x, 0.25..=3.0, "Gyro sensitivity X", 0.05);
+                        slider(ui, &mut c.gyro_y, 0.25..=3.0, "Gyro sensitivity Y", 0.05);
+                        gyro_help(ui, &c, size);
+                    });
                     if ui.button("Show entire desktop").clicked() {
                         fit_desktop(&mut c, 1.0);
                     }
@@ -296,7 +371,7 @@ impl eframe::App for App {
                     }
                     slider(ui, &mut c.sharpness, 0.0..=1.0, "Text sharpness", 0.05);
                     ui.add_enabled_ui(c.stereo && c.head_tracking, |ui| {
-                        slider(ui, &mut c.reading_zoom, 1.0..=2.5, "Reading zoom", 0.05);
+                        slider(ui, &mut c.reading_zoom, 1.0..=2.5, "Reading zoom", 0.01);
                         if c.reading_zoom <= 1.0 {
                             ui.small("Full desktop visible. Raise Reading zoom above 1.00 to pan.");
                         }
@@ -340,6 +415,8 @@ impl eframe::App for App {
                         c.brightness = 1.0; c.ppi = 0.0; c.fit = d.fit; c.flip_h = false; c.flip_v = false;
                         c.native_render = d.native_render;
                         c.head_tracking = d.head_tracking;
+                        c.gyro_x = d.gyro_x;
+                        c.gyro_y = d.gyro_y;
                         c.sharpness = d.sharpness;
                         c.reading_zoom = d.reading_zoom;
                     }
@@ -593,6 +670,8 @@ fn main() {
             adb,
             bundle,
             pending_push: false,
+            calibrate_on_connect: std::env::args().any(|a| a == "--calibrate-text"),
+            previous_picture: None,
             last_push: Instant::now(),
             dirty_since: None,
             vdd_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -641,5 +720,42 @@ mod slider_tests {
             };
             assert_eq!(frame(vec![event(true), event(false)]), (expected, 30), "{key:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod calibration_tests {
+    use super::*;
+
+    #[test]
+    fn targets_native_pixels_with_manual_spacing_and_offsets() {
+        let phone = core::Phone { w: 2712., h: 1220., xdpi: 446., refresh: 120. };
+        let mut c = config::Config { ppi: 500., lens_mm: 64., ipd_trim: 10.,
+            converge: -50., ..Default::default() };
+        assert_eq!(text_zoom(&c, &phone, (1920, 1080)), Some(1.43));
+        c.h_off = -30.;
+        assert_eq!(text_zoom(&c, &phone, (1920, 1080)), Some(1.50));
+        c.v_off = 250.;
+        assert_eq!(text_zoom(&c, &phone, (1920, 1080)), Some(1.50));
+        c.v_off = 310.;
+        assert_eq!(text_zoom(&c, &phone, (1920, 1080)), Some(1.80));
+        assert_eq!(text_zoom(&c, &phone, (3840, 2160)), Some(2.50));
+        assert_eq!(text_zoom(&c, &phone, (640, 360)), Some(1.0));
+        c.v_off = 620.;
+        assert_eq!(text_zoom(&c, &phone, (1920, 1080)), None);
+    }
+
+    #[test]
+    fn calibration_preserves_stream_and_undo_leaves_sensitivity_alone() {
+        let mut c: config::Config = serde_json::from_str(r#"{"scale":0.3,"fps":120,"zoom_y":1.8}"#).unwrap();
+        assert_eq!((c.gyro_x, c.gyro_y), (1., 1.));
+        let old = c.clone();
+        fit_desktop(&mut c, 1.43);
+        assert_eq!((c.scale, c.zoom_y, c.fps), (1., 1., 120));
+        let live = c.live_key();
+        c.gyro_y = 1.5;
+        assert_ne!(c.live_key(), live);
+        restore_picture(&mut c, &old);
+        assert_eq!((c.scale, c.zoom_y, c.gyro_y), (0.3, 1.8, 1.5));
     }
 }

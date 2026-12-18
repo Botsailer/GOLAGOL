@@ -30,6 +30,13 @@ internal class HeadTracking(
     private var centered = false
     private var lastRotation = Surface.ROTATION_0
     private var lastPan = HeadPan.CENTER
+    private var sensitivityX = 1f
+    private var sensitivityY = 1f
+
+    fun setSensitivity(x: Float, y: Float) {
+        sensitivityX = x.coerceIn(0.25f, 3f)
+        sensitivityY = y.coerceIn(0.25f, 3f)
+    }
 
     fun setEnabled(enabled: Boolean): Boolean {
         if (enabled == active) return active
@@ -72,7 +79,7 @@ internal class HeadTracking(
             onPan(lastPan)
             return
         }
-        val pan = calculateHeadPan(reference, screen)
+        val pan = calculateHeadPan(reference, screen, sensitivityX, sensitivityY)
         if (abs(lastPan.x - pan.x) >= REDRAW_THRESHOLD || abs(lastPan.y - pan.y) >= REDRAW_THRESHOLD) {
             lastPan = pan
             onPan(pan)
@@ -87,7 +94,12 @@ internal class HeadTracking(
 }
 
 /** The matrices are row-major, with screen X, Y and Z directions in their columns. */
-internal fun calculateHeadPan(reference: FloatArray, screen: FloatArray): HeadPan {
+internal fun calculateHeadPan(
+    reference: FloatArray,
+    screen: FloatArray,
+    sensitivityX: Float = 1f,
+    sensitivityY: Float = 1f,
+): HeadPan {
     // The view points away from the screen surface, along minus Z.
     val x = -(reference[0] * screen[2] + reference[3] * screen[5] + reference[6] * screen[8])
     val y = -(reference[1] * screen[2] + reference[4] * screen[5] + reference[7] * screen[8])
@@ -96,8 +108,8 @@ internal fun calculateHeadPan(reference: FloatArray, screen: FloatArray): HeadPa
     // Elevation is relative to the horizontal plane, even while looking sideways.
     val pitch = atan2(y, hypot(x, forward))
     return HeadPan(
-        (yaw / 0.49f).coerceIn(-1f, 1f),   // about 28 degrees to either side
-        (pitch / 0.38f).coerceIn(-1f, 1f), // about 22 degrees up or down
+        (yaw * sensitivityX / 0.49f).coerceIn(-1f, 1f),   // about 28 degrees at 1x
+        (pitch * sensitivityY / 0.38f).coerceIn(-1f, 1f), // about 22 degrees at 1x
     )
 }
 

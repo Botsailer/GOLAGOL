@@ -60,6 +60,10 @@ The decoder needs both parts before displaying a split frame. A slow Wi-Fi conne
 
 ## Reading and head tracking
 
+While streaming, choose **Auto-calibrate text** in Picture. The desktop app uses the phone resolution, lens spacing, offsets and current video dimensions to calculate a reading zoom between 1x and 2.5x. It targets one display pixel per video pixel, resets image stretch and distortion, and keeps your FPS, bitrate and lens positions. Use **Undo calibration** during the same session to restore the previous picture. Recalibrate after changing resolution or lens spacing. The app cannot measure physical lens focus or eyesight.
+
+**Gyro sensitivity X** controls horizontal turns and **Gyro sensitivity Y** controls vertical tilt. At 1x sensitivity, about 28 degrees horizontally or 22 degrees vertically takes you from the center to an edge. At 2x, half that movement reaches the edge. The readout estimates video pixels per degree at the current reading zoom. At 1x reading zoom the whole desktop fits, so there is no pan travel.
+
 | Goal | What to change |
 | --- | --- |
 | See every corner at once | Choose **Show entire desktop**. At 1× the full image fits, so there is no extra area to pan across. |

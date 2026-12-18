@@ -384,6 +384,7 @@ impl Core {
             "zoom_x": c.zoom_x, "zoom_y": c.zoom_y, "flip_h": c.flip_h, "flip_v": c.flip_v,
             "volume": c.volume, "fit": c.fit, "native_render": c.native_render,
             "sharpness": c.sharpness, "head_tracking": c.head_tracking, "reading_zoom": c.reading_zoom,
+            "gyro_x": c.gyro_x, "gyro_y": c.gyro_y,
             "head_center_request": self.head_center_request.load(Ordering::Relaxed),
             "bond": c.bond && self.wifi_ready.load(Ordering::Relaxed),
             "mic": self.mic.load(Ordering::Relaxed) && self.usb_ready.load(Ordering::Relaxed),

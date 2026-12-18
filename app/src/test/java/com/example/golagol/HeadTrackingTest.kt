@@ -55,6 +55,18 @@ class HeadTrackingTest {
         assertEquals(1268f, stereoWidth(2712f, 721f, 2078f), 0.01f)
     }
 
+    @Test
+    fun sensitivityScalesEachAxisBeforeClamping() {
+        val reference = yaw(0f)
+        val angle = 0.15f
+        val pitch = floatArrayOf(1f, 0f, 0f, 0f, cos(angle), -sin(angle), 0f, sin(angle), cos(angle))
+        assertEquals(0.3f / 0.49f, calculateHeadPan(reference, yaw(-angle), 2f, 0.5f).x, 0.0001f)
+        assertEquals(0.075f / 0.38f, calculateHeadPan(reference, pitch, 2f, 0.5f).y, 0.0001f)
+        assertEquals(1f, calculateHeadPan(reference, pitch, 1f, 3f).y, 0.0001f)
+        assertEquals(-1f, calculateHeadPan(reference, yaw(0.4f), 2f, 1f).x, 0.0001f)
+        assertEquals(HeadPan.CENTER.x, calculateHeadPan(reference, reference, 3f, 3f).x, 0f)
+    }
+
     private fun yaw(angle: Float) =
         floatArrayOf(cos(angle), 0f, sin(angle), 0f, 1f, 0f, -sin(angle), 0f, cos(angle))
 }

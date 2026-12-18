@@ -292,6 +292,10 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
         runOnUiThread {
             if (client == null) return@runOnUiThread
             updateMic(o.optBoolean("mic"), o.optString("session"))
+            headTracking.setSensitivity(
+                o.optDouble("gyro_x", 1.0).toFloat(),
+                o.optDouble("gyro_y", 1.0).toFloat(),
+            )
             renderer.headTracking = headTracking.setEnabled(trackHead)
             if (centerRequest != headCenterRequest) {
                 headCenterRequest = centerRequest
