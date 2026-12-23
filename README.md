@@ -2,11 +2,11 @@
 
 View a Windows desktop on an Android phone in a two-lens headset. GOLAGOL streams one desktop image and draws it once for each eye. Turn your head to read different parts of a magnified desktop. Both eyes see the same content, so the effect is a flat virtual screen without stereoscopic depth.
 
-**[Download for Windows x64](https://github.com/Botsailer/GOLAGOL/releases/latest/download/GOLAGOL.exe)** · [Android 14+ APK](https://github.com/Botsailer/GOLAGOL/releases/latest/download/GOLAGOL.apk) · [All releases](https://github.com/Botsailer/GOLAGOL/releases)
+**[Download for Windows x64](https://github.com/Botsailer/GOLAGOL/releases/latest/download/GOLAGOL.exe)** · [Android APK](https://github.com/Botsailer/GOLAGOL/releases/latest/download/GOLAGOL.apk) · [All releases](https://github.com/Botsailer/GOLAGOL/releases)
 
 ## Quick start
 
-1. Download **GOLAGOL.exe**. It includes the matching Android viewer. Use the standalone APK only if you prefer manual installation.
+1. Download **GOLAGOL.exe**. It includes the matching Android viewer. The viewer requires Android 6.0 (API 23) or newer. Use the standalone APK only if you prefer manual installation.
 2. Enable **USB debugging** in Android Developer options. Connect a data-capable USB cable and authorize your PC on the phone.
 3. Run the EXE. The release build needs internet access on first launch to download FFmpeg, Android Platform Tools and virtual display driver files. It checks the downloaded archives against pinned SHA-256 hashes.
 4. Allow the viewer installation if prompted. Keep it open and start with **Mirror**. For a separate Windows desktop, install the optional virtual display driver from the display controls.

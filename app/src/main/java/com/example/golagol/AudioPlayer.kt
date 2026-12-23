@@ -34,7 +34,11 @@ class AudioPlayer(private val manager: android.media.AudioManager, sampleRate: I
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .build()
             )
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            .apply {
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                }
+            }
             .setBufferSizeInBytes(minBuf * 2)
             .build()
         track.play()

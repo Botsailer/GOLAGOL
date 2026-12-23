@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.hardware.SensorManager
 import android.opengl.EGL14
 import android.opengl.GLSurfaceView
+import android.os.Build
 import android.os.Bundle
 import android.view.GestureDetector
 import android.view.Gravity
@@ -100,11 +101,16 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val panel = viewerDisplay()
         window.attributes = window.attributes.apply {
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            if (Build.VERSION.SDK_INT >= 30) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
             // Run the panel at its highest refresh rate: each new frame reaches the screen sooner.
-            display?.supportedModes
-                ?.filter { it.physicalWidth == display?.mode?.physicalWidth }
+            panel?.supportedModes
+                ?.filter { it.physicalWidth == panel.mode.physicalWidth }
                 ?.maxByOrNull { it.refreshRate }
                 ?.let { preferredDisplayModeId = it.modeId }
         }
@@ -412,10 +418,21 @@ class MainActivity : ComponentActivity(), StreamClient.Listener {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun viewerDisplay() = if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay
+
+    @Suppress("DEPRECATION")
     private fun helloJson(): String {
-        val bounds = windowManager.maximumWindowMetrics.bounds
+        val panel = viewerDisplay()
         val dm = resources.displayMetrics
-        val refresh = display?.refreshRate ?: 60f
+        val bounds = if (Build.VERSION.SDK_INT >= 30) {
+            windowManager.maximumWindowMetrics.bounds
+        } else {
+            val size = android.graphics.Point(dm.widthPixels, dm.heightPixels)
+            panel?.getRealSize(size)
+            android.graphics.Rect(0, 0, size.x, size.y)
+        }
+        val refresh = panel?.refreshRate ?: 60f
         return JSONObject().apply {
             session = java.util.UUID.randomUUID().toString()
             put("session", session)

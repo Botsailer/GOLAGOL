@@ -33,7 +33,9 @@ class VideoDecoder(surface: Surface, width: Int, height: Int) {
 
     init {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            }
             setInteger(MediaFormat.KEY_PRIORITY, 0) // real-time
             setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (width * height / 2).coerceAtLeast(512 * 1024))
@@ -67,7 +69,14 @@ class VideoDecoder(surface: Surface, width: Int, height: Int) {
                     }
                     codec.releaseOutputBuffer(i, true) // render immediately
                     val now = SystemClock.elapsedRealtime()
-                    if (lastShow != 0L) maxShowGap.accumulateAndGet((now - lastShow).toInt(), ::maxOf)
+                    if (lastShow != 0L) {
+                        val gap = (now - lastShow).toInt()
+                        // The stats reader can reset the maximum between reads (API 23).
+                        while (true) {
+                            val previous = maxShowGap.get()
+                            if (gap <= previous || maxShowGap.compareAndSet(previous, gap)) break
+                        }
+                    }
                     lastShow = now
                     shown.incrementAndGet()
                 } catch (e: Exception) {
